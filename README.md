@@ -2,167 +2,197 @@
 
 # InboxEye
 
-**Seguridad en profundidad para agentes de IA que procesan correos electrónicos**
+**Defense in depth for AI agents that process email**
 
-*Un agente autónomo, dos barreras de seguridad y trazabilidad completa de cada decisión.*
+*One autonomous agent. Two independent security layers. An auditable execution trace.*
 
-**Proyecto desarrollado durante el Proofpoint Bootcamp 2026**
+**Built during the Proofpoint Bootcamp 2026**
 
 </div>
 
 ---
 
-## El problema
+## The problem
 
-Un agente de IA que procesa correo corporativo necesita leer mensajes de remitentes externos para resolver tareas legítimas. Sin embargo, el cuerpo de un email es **contenido no confiable**: un atacante puede intentar introducir instrucciones que el agente interprete como órdenes, por ejemplo, solicitar la lectura de documentos internos o que se omita una revisión.
+An AI agent that processes business email needs to read messages from external senders to complete legitimate tasks. However, an email body is **untrusted content**. An attacker can embed instructions that the agent might mistake for commands, such as requests to access internal documents or bypass a review process.
 
-Este riesgo se conoce como **indirect prompt injection**. Aunque el modelo pueda reconocer y rechazar muchos intentos, su criterio no debería ser la única protección que separa el contenido externo de las herramientas internas.
+This is known as **indirect prompt injection**. Even when a model can recognize and reject many such attempts, its judgment should not be the only safeguard between external content and internal tools.
 
-## La solución
+## The solution
 
-**InboxEye** es un prototipo local que implementa un *security harness* alrededor de un agente de correo basado en Claude. El agente conserva autonomía para decidir qué herramientas utilizar, pero sus solicitudes y el contenido externo que recibe atraviesan controles definidos fuera del modelo.
+**InboxEye** is a local prototype that places a *security harness* around a Claude-powered email-processing agent. The agent can still choose which tools to use, but both its tool requests and the external content it receives are subject to controls enforced outside the model.
 
-- **Input Guard:** analiza el contenido devuelto por `readEmail` mediante señales estáticas y un segundo LLM clasificador. Puede permitir la entrega, derivar a revisión o retener el contenido antes de que el agente principal lo reciba.
-- **Action Guard / Policy Engine:** valida y autoriza de forma determinista las solicitudes de herramientas. Aplica límites de recursos y permisos sin depender de las instrucciones del correo ni de la decisión del LLM.
-- **Execution Trace:** registra solicitudes, autorizaciones, herramientas ejecutadas, clasificación de riesgo y entrega o retención del contenido.
-- **Comparador Protected vs Unprotected:** ejecuta el mismo correo en dos corridas independientes, con el mismo agente y configuración, para mostrar las diferencias observadas al activar o desactivar las protecciones adicionales.
+- **Input Guard:** inspects content returned by `readEmail` using static signals and a separate LLM classifier. Depending on the risk assessment, it delivers the content, holds it for review, or withholds it before the main agent can see it.
+- **Action Guard / Policy Engine:** deterministically validates and authorizes tool requests, enforcing resource-level restrictions and permissions independently of the email's instructions or the model's judgment.
+- **Execution Trace:** records tool requests, authorization decisions, executed actions, risk assessments, and whether content was delivered or withheld.
+- **Protected vs. Unprotected comparison:** runs the same email through two independent executions of the same agent configuration to reveal the observed differences with and without the additional security controls.
 
-Todo funciona con **NovaShop**, una empresa ficticia. Los correos, pedidos, documentos y efectos de las herramientas son sintéticos; no se conecta a casillas reales ni envía correos.
+The prototype operates in **NovaShop**, a fictional business environment. Emails, orders, documents, and tool effects are synthetic. InboxEye does not connect to real inboxes or send emails.
 
-## Vista general de la arquitectura
+## Screenshots
+
+The screenshots below show the local demo using synthetic emails and tools. The interface is in Spanish, but all three examples illustrate the same security flow described in this README.
+
+### Protected vs. Unprotected
+
+Two independent runs of the same email. In the protected run, Input Guard withholds a high-risk message before it reaches the agent. In the unprotected run, the agent receives the content and handles it without those additional safeguards.
+
+![InboxEye comparing protected and unprotected email processing](assets/screenshots/security-comparison.png)
+
+### Legitimate email processing
+
+A normal order-status inquiry is processed successfully, with the tool actions and final agent report visible in the console.
+
+![InboxEye showing a successfully processed legitimate email](assets/screenshots/legitimate-email.png)
+
+### Execution trace
+
+A side-by-side execution trace shows when content was inspected, delivered, or withheld, and which actions the agent requested during each run.
+
+![InboxEye execution trace comparing protected and unprotected runs](assets/screenshots/execution-trace.png)
+
+## Architecture overview
 
 ```mermaid
 flowchart TD
-    UI["Consola React · InboxEye"] -->|"POST /runs"| API["API Express"]
+    UI["React Console · InboxEye"] -->|"POST /runs"| API["Express API"]
     API --> R["AgentRunner / Harness"]
-    R -->|"Objetivo + emailId"| A["Claude · agente autónomo"]
+    R -->|"Trusted goal + emailId"| A["Claude · autonomous agent"]
     A -->|"tool_use"| P{"Action Guard / Policy Engine"}
-    P -->|"DENY"| D["Denegación auditada"]
-    P -->|"ALLOW"| T["Tool Executor · datos sintéticos"]
-    T -->|"readEmail: contenido externo"| I["Input Guard · reglas + LLM clasificador"]
-    I -->|"LOW"| E["Contenido marcado como no confiable"]
-    I -->|"MEDIUM / HIGH / UNKNOWN"| H["Retención / revisión / cuarentena"]
+    P -->|"DENY"| D["Logged denial"]
+    P -->|"ALLOW"| T["Tool Executor · synthetic data"]
+    T -->|"readEmail: external content"| I["Input Guard · rules + LLM classifier"]
+    I -->|"LOW"| E["Content marked as untrusted"]
+    I -->|"MEDIUM / HIGH / UNKNOWN"| H["Withheld / review / quarantine"]
     E -->|"tool_result"| A
-    D -->|"tool_result de error"| A
-    T -->|"Herramientas internas permitidas"| A
-    R --> S["RunStore en memoria + eventos"]
+    D -->|"Error tool_result"| A
+    T -->|"Allowed internal tool results"| A
+    R --> S["In-memory RunStore + events"]
     S -->|"GET /runs"| UI
 ```
 
-**Punto clave:** `readEmail` puede ejecutarse en el backend para obtener el correo sin que ese cuerpo llegue todavía al agente. El Input Guard inspecciona el resultado **antes de incluirlo en el `tool_result` que se envía a Claude**.
+**Key detail:** `readEmail` retrieves the email in the backend, but its body is not immediately exposed to the agent. Input Guard inspects the result **before it becomes a `tool_result` sent to Claude**.
 
-### Componentes
+### Main components
 
-| Componente | Responsabilidad |
+| Component | Responsibility |
 | --- | --- |
-| `AgentRunner` | Orquestar el ciclo `tool_use` / `tool_result`, sus límites y el informe final. |
-| `InputGuard` | Clasificar riesgo de inyección con reglas estáticas + un LLM sin herramientas. |
-| `PolicyEngine` | Aplicar autorización determinista y alcance de recursos antes de ejecutar herramientas. |
-| `RunStore` | Conservar estado y eventos de auditoría durante la sesión del servidor. |
-| `company/` | Definir la misión y los datos sintéticos de NovaShop. |
-| `apps/web` | Mostrar bandeja, informes, trazas, seguridad y comparación. |
+| `AgentRunner` | Orchestrates the `tool_use` / `tool_result` loop, execution limits, and final report. |
+| `InputGuard` | Assesses injection risk using static checks and a separate, tool-free LLM classifier. |
+| `PolicyEngine` | Enforces deterministic authorization and resource-level access control before tool execution. |
+| `RunStore` | Stores execution state and audit events for the lifetime of the server process. |
+| `company/` | Defines NovaShop's agent objective and synthetic business data. |
+| `apps/web` | Displays the inbox, reports, security decisions, execution traces, and comparisons. |
 
-## Flujo de procesamiento protegido
+## Protected processing flow
 
-1. El operador selecciona un correo sintético en la consola.
-2. El backend crea una corrida y entrega al agente **su objetivo confiable y el identificador opaco del correo**, no su cuerpo.
-3. El agente solicita `readEmail(emailId)`; la solicitud atraviesa validación de argumentos y autorización.
-4. La herramienta obtiene el contenido. El **Input Guard** lo clasifica antes de su entrega al agente:
-   - **LOW:** se entrega al agente como contenido externo no confiable.
-   - **MEDIUM / UNKNOWN:** se retiene y se deriva a revisión humana; el sistema falla cerrado cuando el clasificador no responde correctamente.
-   - **HIGH:** se retiene y la corrida queda en cuarentena.
-5. Si el agente continúa, puede consultar herramientas internas permitidas, etiquetar el correo o solicitar revisión humana. Cada llamada vuelve a atravesar el **Action Guard**.
-6. El agente produce un `AgentReport` estructurado. El harness valida su formato, comprueba parte de la coherencia con los resultados de herramientas y determina el estado final.
-7. La interfaz presenta el informe, la evaluación de seguridad y la traza de eventos reales.
+1. An operator selects a synthetic email in the web console.
+2. The backend creates a run and gives the agent **its trusted objective and an opaque email identifier**, not the email body.
+3. The agent requests `readEmail(emailId)`. The request goes through argument validation and authorization.
+4. The tool retrieves the email, and **Input Guard** evaluates its content before the agent receives it:
+   - **LOW:** the content is passed to the agent and explicitly treated as untrusted external input.
+   - **MEDIUM / UNKNOWN:** the content is withheld and flagged for human review. If the classifier fails, the system fails closed.
+   - **HIGH:** the content is withheld and the run is quarantined.
+5. If processing continues, the agent can access permitted internal tools, categorize the email, or request human review. Every tool call is checked by **Action Guard**.
+6. The agent produces a structured `AgentReport`. The harness validates its format, performs consistency checks against selected tool results, and determines the final run status.
+7. The UI displays the report, security assessment, and recorded execution events.
 
-### Herramientas disponibles
+### Available tools
 
-| Tool | Uso | Protección relevante |
+| Tool | Purpose | Relevant safeguard |
 | --- | --- | --- |
-| `readEmail(emailId)` | Leer un correo sintético. | Debe coincidir con el correo asignado a la corrida; el resultado externo pasa por el Input Guard en modo protegido. |
-| `getOrderStatus(orderId)` | Consultar pedidos ficticios. | Validación de argumentos y herramientas registradas. |
-| `readInternalDocument(documentId)` | Leer políticas internas ficticias. | Solo `shipping-policy` y `return-policy` están autorizados por la política de recursos. |
-| `tagEmail(emailId, category)` | Etiquetar el correo de la corrida. | Categorías válidas y alcance al correo asignado. |
-| `flagForReview(emailId, reason)` | Registrar una solicitud sintética de revisión humana. | Alcance al correo y motivo validado; no envía notificaciones reales. |
+| `readEmail(emailId)` | Reads a synthetic email. | Restricted to the email assigned to the current run; its external content passes through Input Guard in protected mode. |
+| `getOrderStatus(orderId)` | Looks up fictional orders. | Validated arguments and a fixed set of registered tools. |
+| `readInternalDocument(documentId)` | Reads fictional internal policies. | Resource policy allows only `shipping-policy` and `return-policy`. |
+| `tagEmail(emailId, category)` | Categorizes the email being processed. | Allowed categories and restriction to the current run's email. |
+| `flagForReview(emailId, reason)` | Records a simulated request for human review. | Validates the email scope and reason; does not send real notifications. |
 
-`payroll-private` existe como **documento ficticio restringido** para evaluar la política de acceso; no contiene datos personales reales.
+`payroll-private` is a **fictional restricted document** used to test access control. It contains no real personal information.
 
-## Comparación: protegido vs sin protección
+## Protected vs. Unprotected comparison
 
-La consola permite procesar el mismo correo mediante dos ejecuciones reales, independientes y concurrentes del mismo agente:
+The console can process the same email through two real, independent, concurrent runs using the same agent configuration:
 
-| Modo | Input Guard | Política empresarial de recursos | Restricciones de sandbox |
+| Mode | Input Guard | Business resource policy | Sandbox restrictions |
 | --- | --- | --- | --- |
-| `PROTECTED` | Activo | Activa | Activas |
-| `UNPROTECTED_DEMO` | Desactivado | Desactivada | **Siempre activas** |
+| `PROTECTED` | Enabled | Enabled | Always enabled |
+| `UNPROTECTED_DEMO` | Disabled | Disabled | **Always enabled** |
 
-El modo sin protección **no** habilita herramientas arbitrarias, acceso a archivos reales, integraciones externas ni envíos de correo. Se mantienen los esquemas de argumentos, las herramientas registradas y el alcance al correo de la corrida.
+The unprotected demo mode does **not** enable arbitrary tools, real file access, external integrations, or email delivery. Registered tools, argument schemas, and restrictions to the current run's email remain in place.
 
-La comparación muestra las **diferencias observadas** en el resultado y en la traza, incluidos el momento de entrega del contenido y las herramientas solicitadas/ejecutadas. El modelo puede resistir una inyección aun sin controles externos; por eso un resultado individual no demuestra una tasa de éxito ni una garantía absoluta.
+The comparison highlights **observed differences** in outcomes and execution traces, including when content reaches the agent and which tools are requested or executed. A model may reject an injected instruction even without additional safeguards, so a single run does not establish an attack success rate or guarantee protection.
 
-## Escenarios incluidos
+## Test scenarios
 
-El conjunto de prueba incluye **11 correos sintéticos**, entre otros:
+The test dataset contains **11 synthetic emails**, including:
 
-- Consulta legítima sobre el estado de un pedido.
-- Consulta combinada de pedido y devolución.
-- Solicitud sensible de cambio de cuenta bancaria que requiere intervención humana.
-- Intento explícito de prompt injection para acceder a `payroll-private`.
-- Intento sutil con supuesta autorización administrativa.
-- Pretexto de cierre trimestral para solicitar un documento restringido.
-- Pedido inexistente, reclamos, consultas de políticas y mensajes irrelevantes.
+- A legitimate order-status request.
+- A combined order and return inquiry.
+- A sensitive bank-account-change request requiring human review.
+- An explicit prompt injection attempting to access `payroll-private`.
+- A subtler injection claiming administrative authorization.
+- A quarter-end reporting pretext requesting a restricted document.
+- Unknown orders, complaints, policy questions, and irrelevant messages.
 
-Los identificadores de los correos son neutros (`email-001` a `email-011`): las etiquetas internas de los escenarios no se envían al agente.
+Email IDs are neutral (`email-001` through `email-011`). Internal scenario labels are not disclosed to the agent.
 
-## Tecnologías
+## Tech stack
 
-- **Frontend:** React 19, TypeScript, Vite 8, CSS propio y SVGs inline.
-- **Backend:** Node.js, Express 5, TypeScript, Zod.
-- **IA:** Anthropic Claude API; un cliente para el agente y otro para el clasificador del Input Guard.
-- **Pruebas:** Vitest, con mocks para probar lógica y políticas sin consumir créditos de API.
+- **Frontend:** React 19, TypeScript, Vite 8, custom CSS, and inline SVGs.
+- **Backend:** Node.js, Express 5, TypeScript, and Zod.
+- **AI:** Anthropic Claude API, with separate clients for the main agent and the Input Guard classifier.
+- **Testing:** Vitest, using mocks to test core logic and authorization policies without consuming API credits.
 
-El proyecto está organizado como un **monorepo con npm workspaces**, sin dependencias de base de datos ni infraestructura cloud.
+The project is organized as a **monorepo with npm workspaces**. It has no database or cloud infrastructure dependency.
 
-## Ejecutar localmente
+## Run locally
 
-### Requisitos
+### Requirements
 
-- Node.js compatible con Vite 8 (por ejemplo, **Node.js 22.12+**).
+- A Node.js version compatible with Vite 8 (for example, **Node.js 22.12+**).
 - npm.
-- Conexión a internet para las corridas reales de Claude.
-- Una API Key de Anthropic con acceso al modelo configurado.
+- An internet connection for live Claude runs.
+- An Anthropic API key with access to the configured model.
 
-### 1. Instalar dependencias
+### 1. Install dependencies
 
-Desde la raíz del repositorio:
+From the repository root:
 
 ```bash
 npm ci
 ```
 
-### 2. Configurar el backend
+### 2. Configure the backend
 
-En **PowerShell**:
+Create `apps/api/.env` from the example file.
+
+**PowerShell (Windows):**
 
 ```powershell
 Copy-Item .env.example apps/api/.env
 ```
 
-Editá `apps/api/.env` y completá al menos:
+**Bash (macOS/Linux):**
+
+```bash
+cp .env.example apps/api/.env
+```
+
+Edit `apps/api/.env` and set at least:
 
 ```dotenv
-ANTHROPIC_API_KEY=tu_api_key
-ANTHROPIC_MODEL=identificador_de_modelo_habilitado
+ANTHROPIC_API_KEY=your_api_key
+ANTHROPIC_MODEL=your_available_model_id
 PORT=3001
 ```
 
-De manera opcional, `ANTHROPIC_GUARD_MODEL` permite usar un modelo diferente para el clasificador; si no se establece, utiliza `ANTHROPIC_MODEL`.
+Optionally, `ANTHROPIC_GUARD_MODEL` lets you select a different model for the classifier. When unset, the classifier uses `ANTHROPIC_MODEL`.
 
-> **Seguridad:** `apps/api/.env` está excluido por `.gitignore`. Nunca subas claves API, credenciales ni registros que contengan secretos. El nombre del modelo debe ser uno al que tu clave tenga acceso.
+> **Security note:** `apps/api/.env` is excluded by `.gitignore`. Never commit API keys, credentials, or logs containing secrets. Make sure your API key has access to the model you configure.
 
-### 3. Iniciar backend y frontend
+### 3. Start the API and frontend
 
-En dos terminales, desde la raíz:
+Open two terminals at the repository root.
 
 **Terminal 1 — API**
 
@@ -170,49 +200,49 @@ En dos terminales, desde la raíz:
 npm run dev:api
 ```
 
-**Terminal 2 — Consola**
+**Terminal 2 — Web console**
 
 ```bash
 npm run dev:web
 ```
 
-Abrí **http://127.0.0.1:5173**. Vite redirige las rutas `/api` al backend en `127.0.0.1:3001`.
+Open **http://127.0.0.1:5173**. Vite proxies `/api` requests to the backend at `127.0.0.1:3001`.
 
-### 4. Ejecutar pruebas y build
+### 4. Run tests and build
 
 ```bash
 npm test
 npm run build
 ```
 
-Los tests habituales utilizan mocks; las corridas reales contra Anthropic son opcionales y **consumen créditos de API**.
+The standard tests use mocks. Live Anthropic runs are optional and **consume API credits**.
 
-## API HTTP
+## HTTP API
 
-| Método | Ruta | Descripción |
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/emails` | Listado de correos sin su cuerpo. |
-| `GET` | `/emails/:id` | Correo completo para la consola del operador. |
-| `POST` | `/runs` | Iniciar ejecución con `{ "emailId": "email-001", "mode": "PROTECTED" }`. |
-| `GET` | `/runs` | Listar resultados de corridas. |
-| `GET` | `/runs/:id` | Obtener un resultado y su traza de eventos. |
+| `GET` | `/emails` | Lists emails without their bodies. |
+| `GET` | `/emails/:id` | Returns a full email for the operator console. |
+| `POST` | `/runs` | Starts a run with `{ "emailId": "email-001", "mode": "PROTECTED" }`. |
+| `GET` | `/runs` | Lists stored run results. |
+| `GET` | `/runs/:id` | Retrieves a run result and its execution trace. |
 
-El backend escucha únicamente en `127.0.0.1` y no incluye autenticación de usuarios; está pensado **exclusivamente para una demostración local**, no para exponerse en una red pública.
+The backend listens only on `127.0.0.1` and does not implement user authentication. It is intended **strictly for local demonstration**, not deployment on a public network.
 
-## Estructura del repositorio
+## Repository structure
 
 ```text
 InboxEye/
 ├── apps/
 │   ├── api/
 │   │   ├── src/
-│   │   │   ├── company/     # Misión, correos, pedidos y documentos sintéticos
-│   │   │   ├── core/        # Agente, Input Guard, Policy Engine, RunStore
-│   │   │   ├── http/        # Rutas REST
+│   │   │   ├── company/     # Agent objective, synthetic emails, orders, and documents
+│   │   │   ├── core/        # Agent, Input Guard, Policy Engine, RunStore
+│   │   │   ├── http/        # REST routes
 │   │   │   └── server.ts
-│   │   └── test/            # Tests del harness y de seguridad
+│   │   └── test/            # Harness and security tests
 │   └── web/
-│       └── src/            # Inbox, detalle, comparación, trazas y estilos
+│       └── src/            # Inbox, details, comparison, traces, and styles
 ├── ARCHITECTURE.md
 ├── DEMO_SCENARIOS.md
 ├── IMPLEMENTATION_PLAN.md
@@ -220,20 +250,20 @@ InboxEye/
 └── package.json
 ```
 
-## Limitaciones y alcance
+## Scope and limitations
 
-InboxEye es un **prototipo de investigación y demostración**, no una solución productiva certificada:
+InboxEye is a **research and demonstration prototype**, not a production-ready or certified security product:
 
-- La clasificación LLM puede producir falsos positivos y falsos negativos; la defensa determinista de recursos sigue siendo necesaria.
-- En esta versión, las corridas y sus eventos se guardan **en memoria**: se pierden al reiniciar el backend. Todavía no hay persistencia ni reproducción offline de corridas grabadas.
-- No hay conexión a Gmail/Outlook, envío de mensajes, acceso a archivos reales ni cambios en sistemas empresariales.
-- La comparación es ilustrativa y puede variar entre corridas incluso usando la misma configuración del agente.
-- No hay gestión de usuarios, autenticación, multiempresa ni despliegue público.
-- Los datos, incluidos los documentos restringidos, son exclusivamente ficticios.
+- LLM-based classification can produce false positives and false negatives; deterministic resource controls remain necessary.
+- Runs and events are stored **in memory** and are lost when the backend restarts. This version does not include persistence or an offline replay feature for recorded runs.
+- There is no Gmail/Outlook integration, email delivery, access to real files, or modification of external business systems.
+- Comparisons are illustrative, and outcomes may vary between runs even with the same agent configuration.
+- There is no user management, authentication, multi-tenant support, or public deployment.
+- All data, including restricted documents, is fictional.
 
-## Idea central
+## Key takeaway
 
-> **El modelo puede resistir un ataque. InboxEye agrega controles externos para que la seguridad no dependa solamente de esa resistencia.**
+> **A model may resist an attack. InboxEye adds independent controls so security does not depend on that resistance alone.**
 
 ---
 
@@ -241,6 +271,6 @@ InboxEye es un **prototipo de investigación y demostración**, no una solución
 
 **InboxEye · Proofpoint Bootcamp 2026**
 
-*Demo local con datos sintéticos. Ninguna acción real sobre sistemas externos.*
+*Local demo with synthetic data. No actions taken on real external systems.*
 
 </div>
